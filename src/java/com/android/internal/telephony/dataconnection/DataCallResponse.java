@@ -154,7 +154,11 @@ public class DataCallResponse {
                         }
                     }
                 } else {
-                    throw new UnknownHostException("no address for ifname=" + ifname);
+                    // Leadcore LC1860: the vendor RIL assigns the IP to the LMI
+                    // interface itself and returns no address list; allow it.
+                    if (!SystemProperties.get("ro.telephony.ril.v3", "").contains("lc")) {
+                        throw new UnknownHostException("no address for ifname=" + ifname);
+                    }
                 }
 
                 // set dns servers

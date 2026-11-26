@@ -508,14 +508,21 @@ public class RIL extends BaseCommands implements CommandsInterface {
         public void
         run() {
             int retryCount = 0;
-            String rilSocket = "rild";
+            /* Leadcore LC1860 (lte26007): the vendor rild (multichannel, started
+             * with -n 0) accepts on /dev/socket/rild0 and closes the "rild" fd
+             * init passes in, so RILJ would never connect to "rild". Allow the
+             * socket name to be overridden per device. */
+            String rilSocket = SystemProperties.get("ro.ril.socket.name", "rild");
 
             try {for (;;) {
                 LocalSocket s = null;
                 LocalSocketAddress l;
 
                 if (mInstanceId == null || mInstanceId == 0 ) {
-                    rilSocket = SOCKET_NAME_RIL[0];
+                    /* Leadcore LC1860 (lte26007): vendor rild (-n 0) listens on
+                     * rild0, allow the socket name to be overridden. */
+                    rilSocket = SystemProperties.get("ro.ril.socket.name",
+                            SOCKET_NAME_RIL[0]);
                 } else {
                     rilSocket = SOCKET_NAME_RIL[mInstanceId];
                 }
@@ -3697,6 +3704,11 @@ public class RIL extends BaseCommands implements CommandsInterface {
 	      dataCall.suggestedRetryTime = p.readInt();
             dataCall.cid = p.readInt();
             dataCall.active = p.readInt();
+            // Leadcore LC1860: vendor RIL appends one extra int after "active"
+            // in the v5 data call response (DATA_CALL_LIST path).
+            if (needsOldRilFeature("lc")) {
+                p.readInt();
+            }
             dataCall.type = p.readString();
             dataCall.ifname = p.readString();
             if ((dataCall.status == DcFailCause.NONE.getErrorCode()) &&
@@ -3704,7 +3716,10 @@ public class RIL extends BaseCommands implements CommandsInterface {
               throw new RuntimeException("getDataCallResponse, no ifname");
             }
             String addresses = p.readString();
-            if (!TextUtils.isEmpty(addresses)) {
+            // Leadcore LC1860: the "addresses" field carries the APN name
+            // (e.g. "cmnet"), not IP addresses; the vendor RIL assigns the IP
+            // to the LMI interface itself, so skip parsing it here.
+            if (!TextUtils.isEmpty(addresses) && !needsOldRilFeature("lc")) {
                 dataCall.addresses = addresses.split(" ");
             }
             String dnses = p.readString();
@@ -3788,15 +3803,18 @@ public class RIL extends BaseCommands implements CommandsInterface {
         String strings[] = (String [])responseStrings(p);
         ArrayList<OperatorInfo> ret;
 
-        if (strings.length % mQANElements != 0) {
+        // Leadcore LC1860: each network is described by 5 fields
+        // (alpha long, alpha short, numeric, status, RAT); RAT is ignored.
+        int step = needsOldRilFeature("lc") ? 5 : mQANElements;
+        if (strings.length % step != 0) {
             throw new RuntimeException(
                 "RIL_REQUEST_QUERY_AVAILABLE_NETWORKS: invalid response. Got "
-                + strings.length + " strings, expected multiple of " + mQANElements);
+                + strings.length + " strings, expected multiple of " + step);
         }
 
-        ret = new ArrayList<OperatorInfo>(strings.length / mQANElements);
+        ret = new ArrayList<OperatorInfo>(strings.length / step);
 
-        for (int i = 0 ; i < strings.length ; i += mQANElements) {
+        for (int i = 0 ; i < strings.length ; i += step) {
             ret.add (
                 new OperatorInfo(
                     strings[i+0],
