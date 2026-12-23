@@ -2349,12 +2349,20 @@ public class GsmCdmaPhone extends Phone {
     private void handleRadioAvailable() {
         mCi.getBasebandVersion(obtainMessage(EVENT_GET_BASEBAND_VERSION_DONE));
 
-        mCi.getDeviceIdentity(obtainMessage(EVENT_GET_DEVICE_IDENTITY_DONE));
+        /* lte26007: do not query device identity here -- the radio can still be
+         * RADIO_POWER_OFF when the initial RIL_CONNECTED / RADIO_POWER off
+         * sequence completes, and the Leadcore reference-ril rejects
+         * RIL_REQUEST_DEVICE_IDENTITY with RADIO_NOT_AVAILABLE while off.
+         * handleRadioOn() queries it once the modem is actually powered on. */
         mCi.getRadioCapability(obtainMessage(EVENT_GET_RADIO_CAPABILITY));
         startLceAfterRadioIsAvailable();
     }
 
     private void handleRadioOn() {
+        if (mImei == null) {
+            mCi.getDeviceIdentity(obtainMessage(EVENT_GET_DEVICE_IDENTITY_DONE));
+        }
+
         /* Proactively query voice radio technologies */
         mCi.getVoiceRadioTechnology(obtainMessage(EVENT_REQUEST_VOICE_RADIO_TECH_DONE));
 

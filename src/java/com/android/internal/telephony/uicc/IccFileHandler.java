@@ -464,7 +464,7 @@ public abstract class IccFileHandler extends Handler implements IccConstants {
                     break;
                 }
 
-                data = result.payload;
+                data = normalizeGetResponseData(result.payload);
 
                 if (TYPE_EF != data[RESPONSE_DATA_FILE_TYPE] ||
                     EF_TYPE_LINEAR_FIXED != data[RESPONSE_DATA_STRUCTURE]) {
@@ -492,7 +492,7 @@ public abstract class IccFileHandler extends Handler implements IccConstants {
                     break;
                 }
 
-                data = result.payload;
+                data = normalizeGetResponseData(result.payload);
                 path = lc.mPath;
 
                 if (TYPE_EF != data[RESPONSE_DATA_FILE_TYPE]) {
@@ -532,7 +532,7 @@ public abstract class IccFileHandler extends Handler implements IccConstants {
                     break;
                 }
 
-                data = result.payload;
+                data = normalizeGetResponseData(result.payload);
 
                 fileid = msg.arg1;
 
@@ -649,6 +649,96 @@ public abstract class IccFileHandler extends Handler implements IccConstants {
             return MF_SIM + DF_TELECOM + DF_GRAPHICS;
         }
         return null;
+    }
+
+    /**
+     * Convert an ETSI 102 221 FCP template returned by GET_RESPONSE into the
+     * legacy TS 51.011 fixed layout used by the file loaders below.  Older
+     * SIM cards and legacy RILs return the fixed layout directly; only
+     * transform a payload that is clearly an FCP template.
+     */
+    private static byte[] normalizeGetResponseData(byte[] data) {
+        if (data == null || data.length < 4 || (data[0] & 0xff) != 0x62) {
+            return data;
+        }
+
+        int headerLen = 2;
+        int outerLen = data[1] & 0xff;
+        if (outerLen == 0x81) {
+            if (data.length < 3) return data;
+            outerLen = data[2] & 0xff;
+            headerLen = 3;
+        } else if (outerLen == 0x82) {
+            if (data.length < 4) return data;
+            outerLen = ((data[2] & 0xff) << 8) | (data[3] & 0xff);
+            headerLen = 4;
+        }
+        int end = Math.min(data.length, headerLen + outerLen);
+
+        byte[] legacy = new byte[15];
+        boolean haveFileType = false;
+        boolean haveFileSize = false;
+        boolean haveFileId = false;
+        int pos = headerLen;
+        while (pos + 2 <= end) {
+            int tag = data[pos] & 0xff;
+            int len = data[pos + 1] & 0xff;
+            int valuePos = pos + 2;
+            if (len == 0x81) {
+                if (valuePos + 1 > end) break;
+                len = data[valuePos] & 0xff;
+                valuePos++;
+            } else if (len == 0x82) {
+                if (valuePos + 2 > end) break;
+                len = ((data[valuePos] & 0xff) << 8) | (data[valuePos + 1] & 0xff);
+                valuePos += 2;
+            }
+            if (valuePos + len > end) break;
+
+            if (tag == 0x80) {
+                int fileSize = 0;
+                for (int i = 0; i < len && i < 4; i++) {
+                    fileSize = (fileSize << 8) | (data[valuePos + i] & 0xff);
+                }
+                legacy[RESPONSE_DATA_FILE_SIZE_1] = (byte) (fileSize >> 8);
+                legacy[RESPONSE_DATA_FILE_SIZE_2] = (byte) fileSize;
+                haveFileSize = true;
+            } else if (tag == 0x82 && len >= 2) {
+                int desc = data[valuePos] & 0xff;
+                int fileType = (desc >> 4) & 0x0f;
+                int structureCode = desc & 0x0f;
+                int structure;
+                if (structureCode == 1) {
+                    structure = EF_TYPE_TRANSPARENT;
+                } else if (structureCode == 2) {
+                    structure = EF_TYPE_LINEAR_FIXED;
+                } else if (structureCode == 3) {
+                    structure = EF_TYPE_CYCLIC;
+                } else {
+                    return data;
+                }
+                if (fileType == TYPE_EF) {
+                    legacy[RESPONSE_DATA_FILE_TYPE] = (byte) TYPE_EF;
+                    legacy[RESPONSE_DATA_STRUCTURE] = (byte) structure;
+                    if (structure != EF_TYPE_TRANSPARENT && len >= 4) {
+                        int recordLength = ((data[valuePos + 2] & 0xff) << 8)
+                                | (data[valuePos + 3] & 0xff);
+                        legacy[RESPONSE_DATA_RECORD_LENGTH] = (byte) recordLength;
+                    }
+                    haveFileType = true;
+                }
+            } else if (tag == 0x83 && len >= 2) {
+                legacy[RESPONSE_DATA_FILE_ID_1] = data[valuePos];
+                legacy[RESPONSE_DATA_FILE_ID_2] = data[valuePos + 1];
+                haveFileId = true;
+            }
+            pos = valuePos + len;
+        }
+
+        if (!haveFileType || !haveFileSize || !haveFileId) {
+            return data;
+        }
+        return legacy;
     }
 
     @UnsupportedAppUsage
